@@ -92,7 +92,7 @@ class LinearRegressionScratch:
         residual_sum = float(np.sum((targets - predictions) ** 2))
         total_sum = float(np.sum((targets - np.mean(targets)) ** 2))
         if total_sum == 0.0:
-            return 1.0 if residual_sum == 0.0 else 0.0
+            return 1.0 if np.isclose(residual_sum, 0.0) else 0.0
         return float(1.0 - residual_sum / total_sum)
 
 

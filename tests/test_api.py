@@ -3,6 +3,7 @@
 Install test dependencies first: pip install -r requirements-dev.txt.
 """
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,8 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from student_performance import api
+from student_performance.engine import get_engine
+from student_performance.features import FEATURE_ORDER_REG
 
 
 class ApiTests(unittest.TestCase):
@@ -70,6 +73,60 @@ class ApiTests(unittest.TestCase):
             with self.subTest(gpa=gpa):
                 response = self.client.post("/api/predict", json={**self.payload, "gpa1": gpa})
                 self.assertEqual(response.status_code, 422)
+
+    def test_out_of_range_and_non_finite_inputs_rejected_with_422(self):
+        invalid_fields = [
+            ("Tin_Chi_K1", -1),
+            ("Tin_Chi_K1", 31),
+            ("So_Gio_Tu_Hoc_K1", -0.1),
+            ("So_Gio_Tu_Hoc_K1", 60.1),
+            ("So_Lan_Tham_Gia_HD_K1", -1),
+            ("So_Lan_Tham_Gia_HD_K1", 21),
+            ("Diem_Ren_Luyen_K1", -1),
+            ("Diem_Ren_Luyen_K1", 101),
+            ("Tin_Chi_K3", 31),
+            ("Diem_Ren_Luyen_K3", 101),
+        ]
+        for field, value in invalid_fields:
+            with self.subTest(field=field, value=value):
+                response = self.client.post("/api/predict", json={**self.payload, field: value})
+                self.assertEqual(response.status_code, 422)
+
+        for non_finite in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(non_finite=non_finite):
+                raw_body = json.dumps({**self.payload, "gpa1": non_finite})
+                response = self.client.post(
+                    "/api/predict",
+                    content=raw_body,
+                    headers={"Content-Type": "application/json"},
+                )
+                self.assertEqual(response.status_code, 422)
+
+    def test_engine_direct_call_rejects_unknown_model(self):
+        with self.assertRaises(ValueError):
+            get_engine().predict_student(self.payload, selected_model="missing-model")
+
+    def test_equation_and_leave_metrics_present(self):
+        eq = self.client.get("/api/equation")
+        self.assertEqual(eq.status_code, 200)
+        eq_data = eq.json()
+        self.assertEqual(len(eq_data["weights"]), len(FEATURE_ORDER_REG))
+        self.assertIn("ŷ_GPA3 =", eq_data["equation_preview"])
+
+        summary = self.client.get("/api/models-summary").json()
+        leave_rows = {row["model"]: row for row in summary["classification_leave"]}
+        self.assertIn("Gradient Boosting", leave_rows)
+        self.assertAlmostEqual(leave_rows["Gradient Boosting"]["precision"], 0.5)
+        self.assertAlmostEqual(leave_rows["Gradient Boosting"]["recall"], 0.2222)
+
+    def test_invalid_filter_and_student_id_rejected(self):
+        self.assertEqual(
+            self.client.get("/api/test-samples", params={"filter_result": "invalid"}).status_code,
+            422,
+        )
+        for bad_id in (0, -1):
+            with self.subTest(stud_id=bad_id):
+                self.assertEqual(self.client.get(f"/api/student-detail/{bad_id}").status_code, 422)
 
     def test_search_is_literal_and_empty_state_is_page_one(self):
         for search in ("[", ".*", "999999"):

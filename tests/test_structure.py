@@ -63,6 +63,7 @@ class StructureTests(unittest.TestCase):
                  patch.object(plt, 'savefig', side_effect=unexpected_job), \\
                  patch.object(Document, 'save', side_effect=unexpected_job):
                 for name in (
+                    'student_performance.config', 'student_performance.evaluation',
                     'student_performance.engine', 'student_performance.api',
                     'scripts.generate_dataset', 'scripts.train_models',
                     'scripts.compare_linear_regression', 'scripts.generate_report', 'scripts.plots',
@@ -87,6 +88,13 @@ class StructureTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "SAFE_IMPORTS")
+
+    def test_compare_script_writes_to_custom_output_dir(self):
+        from scripts import compare_linear_regression
+
+        with tempfile.TemporaryDirectory() as directory:
+            compare_linear_regression.main(["--output-dir", directory])
+            self.assertTrue((Path(directory) / "so_sanh_linear_regression.png").is_file())
 
 
 if __name__ == "__main__":
