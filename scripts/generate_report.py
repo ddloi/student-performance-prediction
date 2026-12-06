@@ -1275,11 +1275,11 @@ def main():
     add_heading_custom(doc, "PHỤ LỤC A. MÃ NGUỒN CHƯƠNG TRÌNH", level=1)
 
     add_heading_custom(doc, "A.1. Cài đặt từ đầu: Linear Regression (Gradient Descent)", level=2)
-    add_paragraph_text(doc, "(Xem mã nguồn đầy đủ trong file scripts/train_models.py, class LinearRegressionScratch)")
+    add_paragraph_text(doc, "(Xem mã nguồn đầy đủ trong file student_performance/models.py, class LinearRegressionScratch)")
 
     # Read and add code snippets
     try:
-        code_content = (BASE_DIR / "scripts" / "train_models.py").read_text(encoding="utf-8")
+        code_content = (BASE_DIR / "student_performance" / "models.py").read_text(encoding="utf-8")
         # Locate the class even when the pipeline is scoped inside main().
         import ast
         import textwrap
@@ -1296,7 +1296,7 @@ def main():
         add_paragraph_text(doc, f"(Không thể đọc mã nguồn: {e})", italic=True)
 
     add_heading_custom(doc, "A.2. Cài đặt bằng thư viện", level=2)
-    add_paragraph_text(doc, "(Xem mã nguồn đầy đủ trong file scripts/train_models.py)")
+    add_paragraph_text(doc, "(Xem mã nguồn đầy đủ trong file scripts/train_models.py và student_performance/engine.py)")
     add_paragraph_text(doc, (
         "Toàn bộ mã nguồn dự án bao gồm:\n"
         "• scripts/generate_dataset.py — Sinh và xử lý tập dữ liệu 1.000 sinh viên\n"

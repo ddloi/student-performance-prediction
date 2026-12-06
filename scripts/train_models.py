@@ -11,10 +11,12 @@ Chạy: python -m scripts.train_models
 """
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
     """Run this command explicitly; importing the module does not create artifacts."""
+    import argparse
     import sys
     import warnings
+    from pathlib import Path
 
     import pandas as pd
     import numpy as np
@@ -30,6 +32,7 @@ def main():
         GridSearchCV,
         learning_curve,
     )
+    from sklearn.pipeline import Pipeline
     from sklearn.preprocessing import StandardScaler
     from sklearn.linear_model import LinearRegression, Ridge, Lasso, ElasticNet, LogisticRegression
     from sklearn.tree import DecisionTreeRegressor
@@ -47,17 +50,15 @@ def main():
         mean_absolute_error,
         mean_absolute_percentage_error,
         classification_report,
-        accuracy_score,
-        f1_score,
-        precision_score,
-        recall_score,
-        roc_auc_score,
         confusion_matrix,
         ConfusionMatrixDisplay,
+        f1_score,
+        accuracy_score,
     )
 
     try:
         from imblearn.over_sampling import SMOTE
+        from imblearn.pipeline import Pipeline as ImbPipeline
         HAS_SMOTE = True
     except ImportError:
         HAS_SMOTE = False
@@ -75,19 +76,57 @@ def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
+    parser = argparse.ArgumentParser(description="Chạy pipeline huấn luyện và đánh giá mô hình ML.")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Thư mục xuất kết quả tùy chọn để tránh ghi đè reports/ và artifacts/.",
+    )
+    args = parser.parse_args(argv)
+
     # ============================================================
     # CẤU HÌNH
     # ============================================================
-    RANDOM_STATE = 42
+    from student_performance.config import (
+        CV_N_SPLITS,
+        RANDOM_STATE,
+        RANK_MERGE_MAP,
+        RARE_RANK_MIN_COUNT,
+        SCRATCH_LEARNING_RATE,
+        SCRATCH_N_ITERATIONS,
+        TEST_SIZE,
+    )
+    from student_performance.engine import MLModelManager
+    from student_performance.evaluation import (
+        analyze_residuals,
+        bootstrap_regression_ci,
+        evaluate_binary_warning,
+        evaluate_regression_baselines,
+        validate_student_split_integrity,
+    )
+    from student_performance.paths import (
+        COMPARE_CSV,
+        DATASET_PATH,
+        FIGURES_DIR,
+        TRAINING_REPORT_PATH,
+    )
+
     np.random.seed(RANDOM_STATE)
 
-    from student_performance.paths import (
-        DATASET_PATH, FIGURES_DIR, TRAINING_REPORT_PATH as REPORT_PATH,
-        COMPARE_CSV as COMPARE_PATH,
-    )
-    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    COMPARE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if args.output_dir is not None:
+        base_out = Path(args.output_dir)
+        figures_dir = base_out / "figures"
+        report_path = base_out / "model_training_results.md"
+        compare_path = base_out / "bang_so_sanh_du_doan.csv"
+    else:
+        figures_dir = FIGURES_DIR
+        report_path = TRAINING_REPORT_PATH
+        compare_path = COMPARE_CSV
+
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    compare_path.parent.mkdir(parents=True, exist_ok=True)
 
     from student_performance.features import (
         build_regression_features, build_classification_features,
@@ -95,6 +134,7 @@ def main():
     from student_performance.models import LinearRegressionScratch
 
     df = pd.read_csv(DATASET_PATH)
+    validate_student_split_integrity(df)
 
     print("=" * 70)
     print("   PIPELINE HUẤN LUYỆN MÔ HÌNH MACHINE LEARNING HOÀN CHỈNH")
@@ -111,7 +151,7 @@ def main():
     print("=" * 70)
 
     from scripts.plots import plot_exploratory_data
-    plot_exploratory_data(df, FIGURES_DIR)
+    plot_exploratory_data(df, figures_dir)
 
     # ============================================================
     # PHẦN 1: BÀI TOÁN HỒI QUY — DỰ ĐOÁN GPA3
@@ -131,19 +171,31 @@ def main():
     features_reg_enhanced = list(X_reg.columns)
     print(f"Features sau Feature Engineering: {len(features_reg_enhanced)} biến")
 
-    # Chia tập Train/Test (70/30)
+    # Chia tập Train/Test theo sinh viên (70/30)
     X_train_r, X_test_r, y_train_r, y_test_r = train_test_split(
-        X_reg, y_reg, test_size=0.3, random_state=RANDOM_STATE
+        X_reg, y_reg, test_size=TEST_SIZE, random_state=RANDOM_STATE
     )
 
-    # Chuẩn hóa
+    # Đánh giá các baseline đơn giản (Mean, GPA2 trực tiếp, LR 1 biến, OLS 11 biến gốc)
+    baseline_rows = evaluate_regression_baselines(X_train_r, X_test_r, y_train_r, y_test_r)
+    print("\n--- Baselines đối chiếu ---")
+    for brow in baseline_rows:
+        print(
+            f"  [{brow['Model']}] R²={brow['r2']:.4f} | RMSE={brow['rmse']:.4f} | MAE={brow['mae']:.4f}"
+        )
+
+    # Chuẩn hóa riêng cho phân tích phương trình và mô hình tự cài đặt (fit chỉ trên Train)
     scaler_r = StandardScaler()
     X_train_scaled = scaler_r.fit_transform(X_train_r)
     X_test_scaled = scaler_r.transform(X_test_r)
 
     # 1.1 MÔ HÌNH TỰ CÀI ĐẶT
     print("\n--- 1.1 Mô hình tự cài đặt: Linear Regression (Gradient Descent) ---")
-    lr_scratch = LinearRegressionScratch(learning_rate=0.01, n_iterations=5000, verbose=True)
+    lr_scratch = LinearRegressionScratch(
+        learning_rate=SCRATCH_LEARNING_RATE,
+        n_iterations=SCRATCH_N_ITERATIONS,
+        verbose=True,
+    )
     lr_scratch.fit(X_train_scaled, y_train_r.values)
 
     y_pred_scratch_train = lr_scratch.predict(X_train_scaled)
@@ -154,8 +206,24 @@ def main():
     rmse_scratch = np.sqrt(mean_squared_error(y_test_r, y_pred_scratch_test))
     mae_scratch = mean_absolute_error(y_test_r, y_pred_scratch_test)
 
+    cv_kfold = KFold(n_splits=CV_N_SPLITS, shuffle=True, random_state=RANDOM_STATE)
+    scratch_cv_scores = []
+    X_train_arr = X_train_r.values
+    y_train_arr = y_train_r.values
+    for tr_idx, val_idx in cv_kfold.split(X_train_arr):
+        fold_scaler = StandardScaler()
+        X_f_tr = fold_scaler.fit_transform(X_train_arr[tr_idx])
+        X_f_val = fold_scaler.transform(X_train_arr[val_idx])
+        fold_gd = LinearRegressionScratch(
+            learning_rate=SCRATCH_LEARNING_RATE,
+            n_iterations=SCRATCH_N_ITERATIONS,
+        )
+        fold_gd.fit(X_f_tr, y_train_arr[tr_idx])
+        scratch_cv_scores.append(r2_score(y_train_arr[val_idx], fold_gd.predict(X_f_val)))
+    scratch_cv_arr = np.asarray(scratch_cv_scores, dtype=np.float64)
+
     print(f"\n  [Self-Implemented LR] R² Train: {r2_scratch_tr:.4f} | R² Test: {r2_scratch_te:.4f}")
-    print(f"  RMSE: {rmse_scratch:.4f} | MAE: {mae_scratch:.4f}")
+    print(f"  RMSE: {rmse_scratch:.4f} | MAE: {mae_scratch:.4f} | CV R²: {scratch_cv_arr.mean():.4f}±{scratch_cv_arr.std():.4f}")
 
     # Vẽ Loss curve cho mô hình tự cài đặt
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -165,7 +233,7 @@ def main():
     ax.set_title("Learning Curve — Self-Implemented Linear Regression", fontsize=13, fontweight="bold")
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "scratch_lr_loss_curve.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "scratch_lr_loss_curve.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("  Loss curve → reports/figures/scratch_lr_loss_curve.png")
 
@@ -177,11 +245,11 @@ def main():
     ax.set_title("Trọng số các đặc trưng — Self-Implemented LR", fontsize=13, fontweight="bold")
     ax.grid(True, alpha=0.3, axis="x")
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "scratch_lr_weights.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "scratch_lr_weights.png", dpi=150, bbox_inches="tight")
     plt.close()
 
-    # 1.2 MÔ HÌNH BẰNG THƯ VIỆN
-    print("\n--- 1.2 Mô hình bằng thư viện (sklearn) ---")
+    # 1.2 MÔ HÌNH BẰNG THƯ VIỆN (Pipeline đảm bảo scaler fit độc lập trong từng fold CV)
+    print("\n--- 1.2 Mô hình bằng thư viện (sklearn, leak-free Pipeline CV) ---")
 
     # Danh sách mô hình và hyperparameter grid
     models_reg = {
@@ -237,32 +305,31 @@ def main():
 
     reg_results = []
     best_reg_models = {}
-    cv_kfold = KFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
 
     for name, config in models_reg.items():
-        model = config["model"]
+        base_est = config["model"]
         params = config["params"]
         use_scale = config["scale"]
 
-        X_tr = X_train_scaled if use_scale else X_train_r.values
-        X_te = X_test_scaled if use_scale else X_test_r.values
+        estimator = Pipeline([("scaler", StandardScaler()), ("model", base_est)]) if use_scale else base_est
+        grid_params = {f"model__{k}": v for k, v in params.items()} if (use_scale and params) else params
 
-        if params:
-            grid = GridSearchCV(model, params, cv=cv_kfold, scoring="r2", n_jobs=-1, refit=True)
-            grid.fit(X_tr, y_train_r)
+        if grid_params:
+            grid = GridSearchCV(estimator, grid_params, cv=cv_kfold, scoring="r2", n_jobs=-1, refit=True)
+            grid.fit(X_train_r.values, y_train_r)
             best_model = grid.best_estimator_
             best_params_str = str(grid.best_params_)
         else:
-            best_model = model
-            best_model.fit(X_tr, y_train_r)
+            best_model = estimator
+            best_model.fit(X_train_r.values, y_train_r)
             best_params_str = "default"
 
-        # Dự đoán
-        y_pred_train = best_model.predict(X_tr)
-        y_pred_test = best_model.predict(X_te)
+        # Dự đoán trên tập train/test (Pipeline tự chuẩn hóa từ train)
+        y_pred_train = best_model.predict(X_train_r.values)
+        y_pred_test = best_model.predict(X_test_r.values)
 
-        # Cross-validation score
-        cv_scores = cross_val_score(best_model, X_tr, y_train_r, cv=cv_kfold, scoring="r2")
+        # Leak-free Cross-validation score
+        cv_scores = cross_val_score(best_model, X_train_r.values, y_train_r, cv=cv_kfold, scoring="r2")
 
         r2_tr = r2_score(y_train_r, y_pred_train)
         r2_te = r2_score(y_test_r, y_pred_test)
@@ -291,11 +358,11 @@ def main():
         "Model": "Self-Implemented LR (GD)",
         "R² Train": round(r2_scratch_tr, 4),
         "R² Test": round(r2_scratch_te, 4),
-        "R² CV (5-fold)": "Chưa tính riêng",
+        "R² CV (5-fold)": f"{scratch_cv_arr.mean():.4f} ± {scratch_cv_arr.std():.4f}",
         "RMSE": round(rmse_scratch, 4),
         "MAE": round(mae_scratch, 4),
         "MAPE (%)": round(mean_absolute_percentage_error(y_test_r, y_pred_scratch_test) * 100, 2),
-        "Best Params": "lr=0.01, iter=5000",
+        "Best Params": f"lr={SCRATCH_LEARNING_RATE}, iter={SCRATCH_N_ITERATIONS}",
     }
     df_reg_res = pd.concat([pd.DataFrame([scratch_row]), df_reg_res], ignore_index=True)
 
@@ -320,7 +387,7 @@ def main():
     for i, (val, name) in enumerate(zip(df_imp_sorted["Importance"], df_imp_sorted["Feature"])):
         ax.text(val + 0.002, i, f"{val:.3f}", va="center", fontsize=9)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "feature_importance_regression.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "feature_importance_regression.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("Feature Importance chart → reports/figures/feature_importance_regression.png")
 
@@ -336,7 +403,7 @@ def main():
     for bar, val in zip(bars, r2_tests):
         ax.text(val + 0.01, bar.get_y() + bar.get_height() / 2, f"{val:.4f}", va="center", fontsize=9)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "regression_r2_comparison.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "regression_r2_comparison.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("R² comparison chart → reports/figures/regression_r2_comparison.png")
 
@@ -345,9 +412,7 @@ def main():
     if best_reg_name == "Self-Implemented LR (GD)":
         best_pred = y_pred_scratch_test
     else:
-        bm = best_reg_models[best_reg_name]
-        use_sc = models_reg[best_reg_name]["scale"] if best_reg_name in models_reg else True
-        best_pred = bm.predict(X_test_scaled if use_sc else X_test_r.values)
+        best_pred = best_reg_models[best_reg_name].predict(X_test_r.values)
 
     fig, ax = plt.subplots(figsize=(7, 7))
     ax.scatter(y_test_r, best_pred, alpha=0.6, color="#3498db", edgecolor="white", s=40)
@@ -361,15 +426,16 @@ def main():
     ax.set_ylim(lims)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "regression_actual_vs_predicted.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "regression_actual_vs_predicted.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("Actual vs Predicted chart → reports/figures/regression_actual_vs_predicted.png")
 
     # ---- PHÂN TÍCH CHUYÊN SÂU CHO LINEAR REGRESSION (MÔ HÌNH TRỌNG TÂM) ----
     print("\n--- Phân tích chuyên sâu Linear Regression (Mô hình trọng tâm) ---")
 
-    # Phương trình hồi quy chi tiết
-    lr_sklearn = best_reg_models["Linear Regression"]
+    # Phương trình hồi quy chi tiết (trên dữ liệu đã chuẩn hóa theo scaler train)
+    lr_sklearn_pipe = best_reg_models["Linear Regression"]
+    lr_sklearn = lr_sklearn_pipe.named_steps["model"]
     print("\n📐 PHƯƠNG TRÌNH HỒI QUY TUYẾN TÍNH (trên dữ liệu chuẩn hóa):")
     print(f"  ŷ_GPA3 = {lr_sklearn.intercept_:.4f}", end="")
     for fname, coef in zip(features_reg_enhanced, lr_sklearn.coef_):
@@ -393,13 +459,25 @@ def main():
     ax.legend()
     ax.grid(True, alpha=0.3, axis="y")
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "lr_weights_comparison.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "lr_weights_comparison.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("So sánh trọng số sklearn vs scratch → reports/figures/lr_weights_comparison.png")
 
-    # Residual plot cho Linear Regression
-    y_pred_lr_test = lr_sklearn.predict(X_test_scaled)
+    # Residual plot & chẩn đoán thống kê cho Linear Regression
+    y_pred_lr_test = lr_sklearn_pipe.predict(X_test_r.values)
     residuals = y_test_r.values - y_pred_lr_test
+    ols_ci = bootstrap_regression_ci(y_test_r.values, y_pred_lr_test, random_state=RANDOM_STATE)
+    residuals_stats = analyze_residuals(y_test_r.values, y_pred_lr_test)
+    print(
+        f"  [OLS 95% CI] R²=[{ols_ci['r2'][0]:.4f}, {ols_ci['r2'][1]:.4f}] | "
+        f"RMSE=[{ols_ci['rmse'][0]:.4f}, {ols_ci['rmse'][1]:.4f}] | "
+        f"MAE=[{ols_ci['mae'][0]:.4f}, {ols_ci['mae'][1]:.4f}]"
+    )
+    print(
+        f"  [Residuals] mean={residuals_stats['mean']:.4f}, std={residuals_stats['std']:.4f}, "
+        f"skew={residuals_stats['skewness']:.4f}, shapiro_p={residuals_stats['shapiro_p']:.4g}, "
+        f"corr(ŷ, res)={residuals_stats['pred_corr']:.4f}"
+    )
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
 
@@ -431,14 +509,19 @@ def main():
 
     plt.suptitle("Phân tích Phần dư — Linear Regression (sklearn)", fontsize=14, fontweight="bold")
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "lr_residual_analysis.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "lr_residual_analysis.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("Residual analysis → reports/figures/lr_residual_analysis.png")
 
-    # Learning Curve cho Linear Regression
+    # Learning Curve cho Linear Regression (dùng Pipeline để tránh rò rỉ scaler)
     train_sizes, train_scores, val_scores = learning_curve(
-        LinearRegression(), X_train_scaled, y_train_r, cv=cv_kfold,
-        scoring="r2", n_jobs=-1, train_sizes=np.linspace(0.1, 1.0, 10)
+        Pipeline([("scaler", StandardScaler()), ("model", LinearRegression())]),
+        X_train_r.values,
+        y_train_r,
+        cv=cv_kfold,
+        scoring="r2",
+        n_jobs=-1,
+        train_sizes=np.linspace(0.1, 1.0, 10),
     )
     fig, ax = plt.subplots(figsize=(9, 5))
     ax.plot(train_sizes, train_scores.mean(axis=1), 'o-', color="#3498db", label="R² Train", linewidth=2)
@@ -455,7 +538,7 @@ def main():
     ax.legend(fontsize=11)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "lr_learning_curve.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "lr_learning_curve.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("Learning Curve → reports/figures/lr_learning_curve.png")
 
@@ -483,7 +566,7 @@ def main():
 
     plt.suptitle("Actual vs Predicted — So sánh hai phiên bản Linear Regression", fontsize=14, fontweight="bold")
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "lr_actual_vs_predicted_comparison.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "lr_actual_vs_predicted_comparison.png", dpi=150, bbox_inches="tight")
     plt.close()
     print("LR comparison chart → reports/figures/lr_actual_vs_predicted_comparison.png")
 
@@ -504,20 +587,8 @@ def main():
     print(f"Tỷ lệ Leave: {sum(y_clf == 1) / len(y_clf) * 100:.1f}%")
 
     X_tr_c, X_te_c, y_tr_c, y_te_c = train_test_split(
-        X_clf, y_clf, test_size=0.3, random_state=RANDOM_STATE, stratify=y_clf
+        X_clf, y_clf, test_size=TEST_SIZE, random_state=RANDOM_STATE, stratify=y_clf
     )
-
-    scaler_c = StandardScaler()
-    X_tr_c_scaled = scaler_c.fit_transform(X_tr_c)
-    X_te_c_scaled = scaler_c.transform(X_te_c)
-
-    # Áp dụng SMOTE cho tập huấn luyện
-    if HAS_SMOTE:
-        smote = SMOTE(random_state=RANDOM_STATE, k_neighbors=3)
-        X_tr_c_smote, y_tr_c_smote = smote.fit_resample(X_tr_c_scaled, y_tr_c)
-        print(f"Sau SMOTE: Active={sum(y_tr_c_smote == 0)}, Leave={sum(y_tr_c_smote == 1)}")
-    else:
-        X_tr_c_smote, y_tr_c_smote = X_tr_c_scaled, y_tr_c
 
     clf_models_config = {
         "Logistic Regression": {
@@ -550,52 +621,61 @@ def main():
         }
 
     clf_results = []
-    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
+    best_clf_models = {}
+    skf = StratifiedKFold(n_splits=CV_N_SPLITS, shuffle=True, random_state=RANDOM_STATE)
 
     for name, config in clf_models_config.items():
-        model = config["model"]
-        params = config["params"]
+        base_clf = config["model"]
+        params = {f"model__{k}": v for k, v in config["params"].items()}
 
-        grid = GridSearchCV(model, params, cv=skf, scoring="f1", n_jobs=-1, refit=True)
-        grid.fit(X_tr_c_smote, y_tr_c_smote)
+        # Pipeline chạy StandardScaler + SMOTE bên trong từng fold CV (tránh rò rỉ CV)
+        if HAS_SMOTE:
+            clf_pipe = ImbPipeline([
+                ("scaler", StandardScaler()),
+                ("smote", SMOTE(random_state=RANDOM_STATE, k_neighbors=3)),
+                ("model", base_clf),
+            ])
+        else:
+            clf_pipe = Pipeline([
+                ("scaler", StandardScaler()),
+                ("model", base_clf),
+            ])
+
+        grid = GridSearchCV(clf_pipe, params, cv=skf, scoring="f1", n_jobs=-1, refit=True)
+        grid.fit(X_tr_c.values, y_tr_c)
         best_model = grid.best_estimator_
+        best_clf_models[name] = best_model
 
-        y_pred = best_model.predict(X_te_c_scaled)
-
-        acc = accuracy_score(y_te_c, y_pred)
-        f1 = f1_score(y_te_c, y_pred, zero_division=0)
-        prec = precision_score(y_te_c, y_pred, zero_division=0)
-        rec = recall_score(y_te_c, y_pred, zero_division=0)
-
+        y_pred = best_model.predict(X_te_c.values)
         try:
-            y_proba = best_model.predict_proba(X_te_c_scaled)[:, 1]
-            auc = roc_auc_score(y_te_c, y_proba)
+            y_proba = best_model.predict_proba(X_te_c.values)[:, 1]
         except Exception:
-            auc = 0.0
+            y_proba = None
+
+        warn_metrics = evaluate_binary_warning(y_te_c, y_pred, y_proba)
+        auc = warn_metrics["auc_roc"] if warn_metrics["auc_roc"] is not None else 0.0
 
         clf_results.append({
             "Model": name,
-            "Accuracy": round(acc, 4),
-            "Precision": round(prec, 4),
-            "Recall": round(rec, 4),
-            "F1-Score": round(f1, 4),
+            "Accuracy": round(warn_metrics["accuracy"], 4),
+            "Precision": round(warn_metrics["precision"], 4),
+            "Recall": round(warn_metrics["recall"], 4),
+            "F1-Score": round(warn_metrics["f1"], 4),
             "AUC-ROC": round(auc, 4),
             "Best Params": str(grid.best_params_),
         })
-        print(f"  [{name}] Acc={acc:.4f} | F1={f1:.4f} | Prec={prec:.4f} | Rec={rec:.4f} | AUC={auc:.4f}")
+        print(
+            f"  [{name}] Acc={warn_metrics['accuracy']:.4f} | F1={warn_metrics['f1']:.4f} | "
+            f"Prec={warn_metrics['precision']:.4f} | Rec={warn_metrics['recall']:.4f} | AUC={auc:.4f}"
+        )
 
     df_clf_res = pd.DataFrame(clf_results)
 
     # Confusion Matrix cho mô hình tốt nhất
     best_clf_idx = df_clf_res["F1-Score"].idxmax()
     best_clf_name = df_clf_res.loc[best_clf_idx, "Model"]
-    best_clf_config = clf_models_config[best_clf_name]
-    grid_best = GridSearchCV(
-        best_clf_config["model"], best_clf_config["params"], cv=skf, scoring="f1", n_jobs=-1, refit=True
-    )
-    grid_best.fit(X_tr_c_smote, y_tr_c_smote)
-    best_clf_model = grid_best.best_estimator_
-    y_pred_best_clf = best_clf_model.predict(X_te_c_scaled)
+    best_clf_model = best_clf_models[best_clf_name]
+    y_pred_best_clf = best_clf_model.predict(X_te_c.values)
 
     fig, ax = plt.subplots(figsize=(6, 5))
     cm = confusion_matrix(y_te_c, y_pred_best_clf)
@@ -603,7 +683,7 @@ def main():
     disp.plot(ax=ax, cmap="Blues", values_format="d")
     ax.set_title(f"Confusion Matrix — {best_clf_name}", fontsize=13, fontweight="bold")
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "clf_leave_confusion_matrix.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "clf_leave_confusion_matrix.png", dpi=150, bbox_inches="tight")
     plt.close()
     print(f"Confusion Matrix ({best_clf_name}) → reports/figures/clf_leave_confusion_matrix.png")
 
@@ -620,23 +700,18 @@ def main():
 
     # Gộp các lớp quá ít mẫu (< 5) vào lớp gần nhất để stratified split hoạt động
     rank_counts = y_rank.value_counts()
-    rare_classes = rank_counts[rank_counts < 5].index.tolist()
-    merge_map = {"Yếu": "Trung bình", "Trung bình": "Khá"}  # Gộp lên lớp gần nhất
+    rare_classes = rank_counts[rank_counts < RARE_RANK_MIN_COUNT].index.tolist()
     for cls in rare_classes:
-        if cls in merge_map:
-            y_rank = y_rank.replace(cls, merge_map[cls])
-            print(f"  [Merge] '{cls}' ({rank_counts[cls]} mẫu) → '{merge_map[cls]}'")
+        if cls in RANK_MERGE_MAP:
+            y_rank = y_rank.replace(cls, RANK_MERGE_MAP[cls])
+            print(f"  [Merge] '{cls}' ({rank_counts[cls]} mẫu) → '{RANK_MERGE_MAP[cls]}'")
     print(f"Phân bố sau gộp: {y_rank.value_counts().to_dict()}")
 
     X_rank = build_classification_features(df)
 
     X_tr_rk, X_te_rk, y_tr_rk, y_te_rk = train_test_split(
-        X_rank, y_rank, test_size=0.3, random_state=RANDOM_STATE, stratify=y_rank
+        X_rank, y_rank, test_size=TEST_SIZE, random_state=RANDOM_STATE, stratify=y_rank
     )
-
-    scaler_rk = StandardScaler()
-    X_tr_rk_s = scaler_rk.fit_transform(X_tr_rk)
-    X_te_rk_s = scaler_rk.transform(X_te_rk)
 
     rank_models_config = {
         "Logistic Regression": {
@@ -665,21 +740,21 @@ def main():
     best_rank_models = {}
 
     for name, config in rank_models_config.items():
-        model = config["model"]
+        base_rank = config["model"]
         params = config["params"]
         use_scale = config["scale"]
 
-        X_tr = X_tr_rk_s if use_scale else X_tr_rk.values
-        X_te = X_te_rk_s if use_scale else X_te_rk.values
+        estimator = Pipeline([("scaler", StandardScaler()), ("model", base_rank)]) if use_scale else base_rank
+        grid_params = {f"model__{k}": v for k, v in params.items()} if use_scale else params
 
-        grid = GridSearchCV(model, params, cv=skf, scoring="f1_weighted", n_jobs=-1, refit=True)
-        grid.fit(X_tr, y_tr_rk)
+        grid = GridSearchCV(estimator, grid_params, cv=skf, scoring="f1_weighted", n_jobs=-1, refit=True)
+        grid.fit(X_tr_rk.values, y_tr_rk)
         best_model = grid.best_estimator_
 
-        y_pred = best_model.predict(X_te)
+        y_pred = best_model.predict(X_te_rk.values)
         acc = accuracy_score(y_te_rk, y_pred)
         f1_w = f1_score(y_te_rk, y_pred, average="weighted", zero_division=0)
-        cv_scores = cross_val_score(best_model, X_tr, y_tr_rk, cv=skf, scoring="accuracy")
+        cv_scores = cross_val_score(best_model, X_tr_rk.values, y_tr_rk, cv=skf, scoring="accuracy")
 
         rank_results.append({
             "Model": name,
@@ -688,7 +763,7 @@ def main():
             "CV Accuracy (5-fold)": f"{cv_scores.mean():.4f} ± {cv_scores.std():.4f}",
             "Best Params": str(grid.best_params_),
         })
-        best_rank_models[name] = (best_model, use_scale)
+        best_rank_models[name] = best_model
         print(f"  [{name}] Acc={acc:.4f} | F1w={f1_w:.4f} | CV={cv_scores.mean():.4f}±{cv_scores.std():.4f}")
 
     df_rank_res = pd.DataFrame(rank_results)
@@ -696,8 +771,8 @@ def main():
     # Confusion Matrix cho multi-class
     best_rank_idx = df_rank_res["Accuracy"].idxmax()
     best_rank_name = df_rank_res.loc[best_rank_idx, "Model"]
-    brm, br_scale = best_rank_models[best_rank_name]
-    y_pred_rank_best = brm.predict(X_te_rk_s if br_scale else X_te_rk.values)
+    brm = best_rank_models[best_rank_name]
+    y_pred_rank_best = brm.predict(X_te_rk.values)
 
     fig, ax = plt.subplots(figsize=(8, 6))
     labels_order = ["Xuất sắc", "Giỏi", "Khá", "Trung bình", "Yếu"]
@@ -707,7 +782,7 @@ def main():
     disp.plot(ax=ax, cmap="YlOrRd", values_format="d")
     ax.set_title(f"Confusion Matrix — {best_rank_name} (Xếp loại Học lực)", fontsize=13, fontweight="bold")
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "clf_rank_confusion_matrix.png", dpi=150, bbox_inches="tight")
+    plt.savefig(figures_dir / "clf_rank_confusion_matrix.png", dpi=150, bbox_inches="tight")
     plt.close()
     print(f"Confusion Matrix ({best_rank_name}) → reports/figures/clf_rank_confusion_matrix.png")
 
@@ -725,42 +800,18 @@ def main():
 
     # Ưu tiên Ridge; dùng OLS nếu không có Ridge
     best_reg_for_compare = best_reg_models.get("Ridge Regression", best_reg_models.get("Linear Regression"))
-    pred_gpa3 = np.round(best_reg_for_compare.predict(X_test_scaled), 2)
+    pred_gpa3 = np.round(best_reg_for_compare.predict(X_test_r.values), 2)
 
-    # Dùng mô hình tốt nhất cho Xếp loại Học lực trên tập test regression
-    # Cần tạo features tương ứng cho tập test regression
-    X_test_r_clf = build_classification_features(X_test_r)
-
-    brm_compare, br_sc = best_rank_models[best_rank_name]
-    if br_sc:
-        pred_rank = brm_compare.predict(scaler_rk.transform(X_test_r_clf))
-    else:
-        pred_rank = brm_compare.predict(X_test_r_clf.values)
-
-    def xep_loai_tong_hop_k3(gpa, drl):
-        """Xếp loại học lực & rèn luyện tổng hợp theo Quy chế đào tạo (Bộ GD&ĐT)."""
-        if gpa >= 3.6: rank = "Xuất sắc"
-        elif gpa >= 3.2: rank = "Giỏi"
-        elif gpa >= 2.5: rank = "Khá"
-        elif gpa >= 2.0: rank = "Trung bình"
-        else: rank = "Yếu"
-
-        if drl < 50:
-            rank = "Yếu"
-        elif drl < 65:
-            if rank in ["Xuất sắc", "Giỏi", "Khá"]:
-                rank = "Trung bình"
-        elif drl < 80:
-            if rank in ["Xuất sắc", "Giỏi"]:
-                rank = "Khá"
-        elif drl < 90:
-            if rank == "Xuất sắc":
-                rank = "Giỏi"
-        return rank
-
+    # Lưu ý: bảng đối soát dùng Diem_Ren_Luyen_K3 thực tế kết hợp GPA3 để đối chiếu quy chế Bộ GD&ĐT.
     drl3_actual = df_active.loc[X_test_r.index, "Diem_Ren_Luyen_K3"].values
-    actual_ranks_k3 = [xep_loai_tong_hop_k3(g, d) for g, d in zip(y_test_r.values, drl3_actual)]
-    pred_ranks_k3 = [xep_loai_tong_hop_k3(g, d) for g, d in zip(pred_gpa3, drl3_actual)]
+    actual_ranks_k3 = [
+        MLModelManager.evaluate_student_rank(float(g), float(d))["final_rank"]
+        for g, d in zip(y_test_r.values, drl3_actual)
+    ]
+    pred_ranks_k3 = [
+        MLModelManager.evaluate_student_rank(float(g), float(d))["final_rank"]
+        for g, d in zip(pred_gpa3, drl3_actual)
+    ]
 
     df_compare = pd.DataFrame({
         "stud_id": df_active.loc[X_test_r.index, "stud_id"].values,
@@ -777,8 +828,8 @@ def main():
         ),
     })
 
-    df_compare.to_csv(COMPARE_PATH, index=False, encoding="utf-8-sig")
-    print(f"Bảng so sánh đã lưu: {COMPARE_PATH}")
+    df_compare.to_csv(compare_path, index=False, encoding="utf-8-sig")
+    print(f"Bảng so sánh đã lưu: {compare_path}")
     print(f"  Số mẫu: {len(df_compare)}")
     print(f"  Tỷ lệ dự đoán Học lực ĐÚNG: {(df_compare['Ket_Qua_Hoc_Luc'] == 'ĐÚNG').sum()}/{len(df_compare)} "
           f"({(df_compare['Ket_Qua_Hoc_Luc'] == 'ĐÚNG').mean() * 100:.1f}%)")
@@ -795,13 +846,16 @@ def main():
     # Chọn dòng có R² test cao nhất trong bảng kết quả
     df_reg_display = df_reg_res[["Model", "R² Train", "R² Test", "R² CV (5-fold)", "RMSE", "MAE", "MAPE (%)"]].copy()
     best_reg_row = df_reg_res.loc[df_reg_res["R² Test"].idxmax()]
+    df_baselines_display = pd.DataFrame(baseline_rows).rename(
+        columns={"r2": "R² Test", "rmse": "RMSE", "mae": "MAE", "mape_pct": "MAPE (%)"}
+    ).round({"R² Test": 4, "RMSE": 4, "MAE": 4, "MAPE (%)": 2})
 
     report_content = f"""# Báo Cáo Kết Quả Huấn Luyện Mô Hình Machine Learning
 
 - **Tập dữ liệu:** `{DATASET_PATH.name}` ({df.shape[0]} dòng × 24 cột)
 - **Tập thuộc tính đầu vào (Features):** Hồi quy dùng dữ liệu kỳ 1–2 và tín chỉ đăng ký kỳ 3. Phân loại dùng dữ liệu kỳ 1–2.
 - **Feature Engineering:** Hồi quy có 11 biến gốc và 12 biến phái sinh. Phân loại có 10 biến gốc và 8 biến phái sinh.
-- **Cross-Validation:** 5-fold CV cho các mô hình có báo cáo CV. Chuẩn hóa và SMOTE (khi dùng) thực hiện trước khi chia fold, nên điểm CV chỉ dùng để tham khảo.
+- **Cross-Validation:** 5-fold CV dùng Pipeline (`StandardScaler` và `SMOTE` fit độc lập bên trong từng fold, không rò rỉ dữ liệu).
 - **Hyperparameter Tuning:** GridSearchCV cho các mô hình có lưới siêu tham số
 
 ---
@@ -809,10 +863,16 @@ def main():
 ## 1. Kết Quả Bài Toán Hồi Quy: Dự Đoán Điểm GPA Kỳ 3 (`gpa3`)
 
 Mô hình dự đoán trên {len(df_active)} sinh viên Active ở kỳ 3.
-Tập kiểm thử độc lập: 30% ({len(X_test_r)} sinh viên).
+Tập kiểm thử độc lập: 30% ({len(X_test_r)} sinh viên, chia theo `stud_id` duy nhất).
 Feature Engineering: {len(features_reg_enhanced)} biến (11 gốc + 12 phái sinh).
 
 {df_reg_display.to_markdown(index=False)}
+
+### Đối chiếu Baseline, Khoảng tin cậy 95% và Phần dư (OLS):
+{df_baselines_display.to_markdown(index=False)}
+
+- **OLS 95% Bootstrap CI (n={len(X_test_r)}):** R² = [{ols_ci['r2'][0]:.4f}, {ols_ci['r2'][1]:.4f}], RMSE = [{ols_ci['rmse'][0]:.4f}, {ols_ci['rmse'][1]:.4f}], MAE = [{ols_ci['mae'][0]:.4f}, {ols_ci['mae'][1]:.4f}]
+- **Phân tích phần dư OLS:** mean = {residuals_stats['mean']:.4f}, std = {residuals_stats['std']:.4f}, skew = {residuals_stats['skewness']:.4f}, Shapiro-Wilk p = {residuals_stats['shapiro_p']:.4g}, corr(ŷ, residual) = {residuals_stats['pred_corr']:.4f}
 
 ### 📊 Nhận xét:
 - **Mô hình tốt nhất:** `{best_reg_row['Model']}` với R² Test = {best_reg_row['R² Test']}, RMSE = {best_reg_row['RMSE']}, MAE = {best_reg_row['MAE']}
@@ -833,7 +893,7 @@ Feature Engineering: {len(features_reg_enhanced)} biến (11 gốc + 12 phái si
 
 ## 3. Kết Quả Phân Loại Nhị Phân: Dự Đoán Nguy Cơ Bỏ Học (status_K3)
 
-Sử dụng SMOTE để cân bằng dữ liệu (Leave chỉ chiếm {sum(y_clf == 1)}/{len(y_clf)} = {sum(y_clf == 1) / len(y_clf) * 100:.1f}%).
+Sử dụng SMOTE trong từng fold CV để cân bằng dữ liệu (Leave chỉ chiếm {sum(y_clf == 1)}/{len(y_clf)} = {sum(y_clf == 1) / len(y_clf) * 100:.1f}%).
 
 {df_clf_res[["Model", "Accuracy", "Precision", "Recall", "F1-Score", "AUC-ROC"]].to_markdown(index=False)}
 
@@ -852,17 +912,17 @@ Sử dụng SMOTE để cân bằng dữ liệu (Leave chỉ chiếm {sum(y_clf 
 - Chi tiết: `bang_so_sanh_du_doan.csv`
 """
 
-    with open(REPORT_PATH, "w", encoding="utf-8") as f:
+    with open(report_path, "w", encoding="utf-8") as f:
         f.write(report_content)
 
-    print(f"Báo cáo đã lưu: {REPORT_PATH}")
+    print(f"Báo cáo đã lưu: {report_path}")
 
     print("\n" + "=" * 70)
     print("   HOÀN TẤT PIPELINE")
     print("=" * 70)
-    print(f"  📊 Figures: {FIGURES_DIR}")
-    print(f"  📋 Report: {REPORT_PATH}")
-    print(f"  📈 Compare: {COMPARE_PATH}")
+    print(f"  📊 Figures: {figures_dir}")
+    print(f"  📋 Report: {report_path}")
+    print(f"  📈 Compare: {compare_path}")
 
 
 if __name__ == "__main__":

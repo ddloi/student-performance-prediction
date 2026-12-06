@@ -9,10 +9,12 @@ Cách chạy:
 """
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
     """Run this command explicitly; importing the module does not create artifacts."""
+    import argparse
     import sys
     import time
+    from pathlib import Path
     import numpy as np
     import pandas as pd
     import matplotlib
@@ -31,8 +33,31 @@ def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
+    parser = argparse.ArgumentParser(description="So sánh Linear Regression thủ công và scikit-learn OLS.")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Thư mục xuất biểu đồ tùy chọn (mặc định ghi vào reports/figures).",
+    )
+    args = parser.parse_args(argv)
+
+    from student_performance.config import (
+        RANDOM_STATE,
+        SCRATCH_LEARNING_RATE,
+        SCRATCH_N_ITERATIONS,
+        TEST_SIZE,
+    )
+    from student_performance.evaluation import (
+        analyze_residuals,
+        bootstrap_regression_ci,
+        evaluate_regression_baselines,
+        validate_student_split_integrity,
+    )
     from student_performance.paths import DATASET_PATH, FIGURES_DIR, PROJECT_ROOT as BASE_DIR
-    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+
+    figures_dir = Path(args.output_dir) if args.output_dir is not None else FIGURES_DIR
+    figures_dir.mkdir(parents=True, exist_ok=True)
 
 
     # ====================================================================
@@ -49,6 +74,7 @@ def main():
     print("=" * 75)
 
     df = pd.read_csv(DATASET_PATH)
+    validate_student_split_integrity(df)
 
     # Lọc các sinh viên còn học ở kỳ 3
     df_reg = df[df["status_K3"] == "Active"].copy()
@@ -73,12 +99,12 @@ def main():
     X["gpa2_x_drl"] = df_reg["gpa2"] * engineered["drl_avg"]
     y = df_reg["gpa3"].copy()
 
-    # Chia tập Train / Test cố định (70% Train, 30% Test, random_state=42)
+    # Chia tập Train / Test cố định theo sinh viên (70% Train, 30% Test, random_state=42)
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.3, random_state=42
+        X, y, test_size=TEST_SIZE, random_state=RANDOM_STATE
     )
 
-    # Chuẩn hóa dữ liệu bằng StandardScaler
+    # Chuẩn hóa dữ liệu bằng StandardScaler (fit chỉ trên Train)
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
@@ -91,7 +117,11 @@ def main():
     # ====================================================================
     # Mô hình 1: Thủ công - Gradient Descent
     t0 = time.perf_counter()
-    model_manual_gd = LinearRegressionManual(method="gd", learning_rate=0.01, n_iterations=5000)
+    model_manual_gd = LinearRegressionManual(
+        method="gd",
+        learning_rate=SCRATCH_LEARNING_RATE,
+        n_iterations=SCRATCH_N_ITERATIONS,
+    )
     model_manual_gd.fit(X_train_scaled, y_train_arr)
     t_gd = time.perf_counter() - t0
 
@@ -233,27 +263,50 @@ def main():
     ax2.legend(loc="lower right")
 
     plt.tight_layout()
-    chart_path = FIGURES_DIR / "so_sanh_linear_regression.png"
+    chart_path = figures_dir / "so_sanh_linear_regression.png"
     plt.savefig(chart_path, dpi=200, bbox_inches="tight")
     plt.close()
-    print(f"\n[XUẤT ĐỒ THỊ] Biểu đồ đối chiếu đã lưu tại: {chart_path.relative_to(BASE_DIR)}")
+    display_path = chart_path.relative_to(BASE_DIR) if chart_path.is_relative_to(BASE_DIR) else chart_path
+    print(f"\n[XUẤT ĐỒ THỊ] Biểu đồ đối chiếu đã lưu tại: {display_path}")
 
     # ====================================================================
-    # 8. KẾT LUẬN & ĐÁNH GIÁ TỔNG QUAN
+    # 8. BASELINE, KHOẢNG TIN CẬY 95%, PHÂN TÍCH PHẦN DƯ & TỔNG KẾT
     # ====================================================================
+    baselines = evaluate_regression_baselines(X_train, X_test, y_train_arr, y_test_arr)
+    ols_ci = bootstrap_regression_ci(y_test_arr, preds_test["3. Thư viện (Scikit-Learn OLS)"])
+    residuals_stats = analyze_residuals(y_test_arr, preds_test["3. Thư viện (Scikit-Learn OLS)"])
+    matrix_rank = int(np.linalg.matrix_rank(X_train_scaled))
+
+    print("\n[BẢNG 4] ĐỐI CHIẾU VỚI CÁC BASELINE ĐƠN GIẢN:")
+    print("-" * 75)
+    print(pd.DataFrame(baselines).round(4).to_string(index=False))
+    print("-" * 75)
+    print(
+        f"OLS 95% Bootstrap CI (n={len(X_test)}): "
+        f"R²=[{ols_ci['r2'][0]:.4f}, {ols_ci['r2'][1]:.4f}] | "
+        f"RMSE=[{ols_ci['rmse'][0]:.4f}, {ols_ci['rmse'][1]:.4f}] | "
+        f"MAE=[{ols_ci['mae'][0]:.4f}, {ols_ci['mae'][1]:.4f}]"
+    )
+    print(
+        f"Phân tích phần dư OLS: mean={residuals_stats['mean']:.4f}, std={residuals_stats['std']:.4f}, "
+        f"skew={residuals_stats['skewness']:.4f}, shapiro_p={residuals_stats['shapiro_p']:.4g}, "
+        f"corr(ŷ, res)={residuals_stats['pred_corr']:.4f}"
+    )
+
     print("\n" + "=" * 75)
-    print("     TỔNG KẾT BẢN CHẤT KHI TRẢ LỜI CÔ GIÁO")
+    print("     TỔNG KẾT ĐỐI CHIẾU KHOA HỌC")
     print("=" * 75)
     print(f"""
 1. BẢN CHẤT THUẬT TOÁN:
-   - Bản Thư viện (Scikit-Learn): Sử dụng phương pháp OLS giải tích (Closed-form /
-     SVD decomposition qua scipy.linalg.lstsq) để tìm nghiệm tối ưu toàn cục tức thời.
-   - Bản Thủ công (Gradient Descent): Khởi tạo w=0, cập nhật lặp qua 5000 vòng lặp 
-     với learning_rate=0.01 theo đạo hàm của hàm mất mát MSE.
-   - Bản Thủ công (Normal Equation): Dùng giả nghịch đảo cho hệ phương trình chuẩn để xử lý các cột phụ thuộc tuyến tính.
+   - Bản Thư viện (Scikit-Learn): Sử dụng phương pháp OLS giải tích (SVD).
+   - Bản Thủ công (Gradient Descent): Khởi tạo w=0, cập nhật lặp qua {SCRATCH_N_ITERATIONS} vòng lặp
+     với learning_rate={SCRATCH_LEARNING_RATE} theo đạo hàm của hàm mất mát MSE/2.
+   - Bản Thủ công (Normal Equation): Dùng giả nghịch đảo cho hệ phương trình chuẩn.
+   - Lưu ý đa cộng tuyến: Ma trận đặc trưng 23 cột có hạng tuyến tính {matrix_rank}/{X_train_scaled.shape[1]}
+     do chứa 8 tổ hợp tuyến tính phái sinh, nên GD sau {SCRATCH_N_ITERATIONS} bước còn lệch nhẹ trọng số so với OLS.
 
 2. KẾT QUẢ DỰ ĐOÁN:
-   - Tập kiểm thử có {len(X_test)} sinh viên.
+   - Tập kiểm thử có {len(X_test)} sinh viên (split theo stud_id duy nhất).
    - RMSE của GD là {results[0]["RMSE"]:.4f} và của sklearn OLS là {results[2]["RMSE"]:.4f}.
 """)
 
