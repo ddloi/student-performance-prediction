@@ -4,10 +4,12 @@ Runtime implementation lives in student_performance. Keep this module so the
 existing model cache remains readable without retraining or rewriting it.
 """
 
+from typing import Any
+
 from student_performance.models import LinearRegressionScratch
 
 
-def __getattr__(name):
+def __getattr__(name: str) -> Any:
     from student_performance import engine as runtime
 
     if name == "engine":

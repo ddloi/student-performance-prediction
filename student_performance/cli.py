@@ -8,6 +8,8 @@ import urllib.error
 import urllib.request
 import webbrowser
 
+from .config import DEFAULT_PORT
+
 
 def open_browser_when_ready(url: str) -> None:
     """Open only after the application can serve its homepage."""
@@ -27,7 +29,7 @@ def main() -> None:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Web demo dự đoán kết quả học tập · HUFLIT")
-    parser.add_argument("--port", type=int, default=8000, help="Cổng máy chủ (mặc định: 8000)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Cổng máy chủ (mặc định: {DEFAULT_PORT})")
     parser.add_argument("--no-browser", action="store_true", help="Không tự mở trình duyệt")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
