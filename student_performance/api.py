@@ -6,18 +6,46 @@ Khoa Công nghệ Thông tin — Trường ĐH Ngoại ngữ - Tin học TP.HCM 
 Mô hình trọng tâm: Linear Regression (Gradient Descent tự cài đặt & scikit-learn OLS)
 """
 
-from typing import Literal, Optional
+import logging
+import math
+from typing import Any, Literal, Optional
 
-import pandas as pd
 import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Query
+import pandas as pd
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from .config import (
+    ACTIVITIES_MAX,
+    ACTIVITIES_MIN,
+    ALLOWED_TEST_SAMPLE_FILTERS,
+    CREDITS_MAX,
+    CREDITS_MIN,
+    DEFAULT_API_THIRD_SEMESTER_CREDITS,
+    DRL_MAX,
+    DRL_MIN,
+    GPA_MAX,
+    GPA_MIN,
+    MODEL_SCRATCH_GD,
+    STUDY_HOURS_MAX,
+    STUDY_HOURS_MIN,
+)
 from .engine import MLModelManager, get_engine
 from .features import BASE_FEATURES_REG
-from .paths import COMPARE_CSV, DATASET_PATH as DATASET_CSV, FIGURES_DIR, REPORT_DOCX, STATIC_DIR, TRAINING_REPORT_PATH
+from .paths import (
+    COMPARE_CSV,
+    DATASET_PATH as DATASET_CSV,
+    FIGURES_DIR,
+    REPORT_DOCX,
+    STATIC_DIR,
+    TRAINING_REPORT_PATH,
+)
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Hệ thống Dự đoán Kết quả Học tập Sinh viên",
@@ -26,54 +54,134 @@ app = FastAPI(
 )
 
 
+def _sanitize_json_value(value: Any) -> Any:
+    """Convert non-finite floats (NaN/Inf) so FastAPI error JSON never crashes."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return clean HTTP 422 even when clients send non-JSON NaN/Infinity floats."""
+    sanitized = _sanitize_json_value(exc.errors())
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(sanitized)})
+
+
 class StudentInput(BaseModel):
-    gpa1: float = Field(..., ge=0.0, le=4.0, description="GPA kỳ 1 (0.0 - 4.0)")
-    Tin_Chi_K1: float = Field(..., ge=0.0, le=30.0, description="Số tín chỉ tích lũy K1")
-    So_Gio_Tu_Hoc_K1: float = Field(..., ge=0.0, le=60.0, description="Số giờ tự học/tuần K1")
-    So_Lan_Tham_Gia_HD_K1: float = Field(..., ge=0.0, le=20.0, description="Số lần tham gia hoạt động K1")
-    Diem_Ren_Luyen_K1: float = Field(..., ge=0.0, le=100.0, description="Điểm rèn luyện K1")
+    gpa1: float = Field(..., ge=GPA_MIN, le=GPA_MAX, allow_inf_nan=False, description="GPA kỳ 1 (0.0 - 4.0)")
+    Tin_Chi_K1: float = Field(
+        ..., ge=CREDITS_MIN, le=CREDITS_MAX, allow_inf_nan=False, description="Số tín chỉ tích lũy K1"
+    )
+    So_Gio_Tu_Hoc_K1: float = Field(
+        ..., ge=STUDY_HOURS_MIN, le=STUDY_HOURS_MAX, allow_inf_nan=False, description="Số giờ tự học/tuần K1"
+    )
+    So_Lan_Tham_Gia_HD_K1: float = Field(
+        ..., ge=ACTIVITIES_MIN, le=ACTIVITIES_MAX, allow_inf_nan=False, description="Số lần tham gia hoạt động K1"
+    )
+    Diem_Ren_Luyen_K1: float = Field(
+        ..., ge=DRL_MIN, le=DRL_MAX, allow_inf_nan=False, description="Điểm rèn luyện K1"
+    )
 
-    gpa2: float = Field(..., ge=0.0, le=4.0, description="GPA kỳ 2 (0.0 - 4.0)")
-    Tin_Chi_K2: float = Field(..., ge=0.0, le=30.0, description="Số tín chỉ tích lũy K2")
-    So_Gio_Tu_Hoc_K2: float = Field(..., ge=0.0, le=60.0, description="Số giờ tự học/tuần K2")
-    So_Lan_Tham_Gia_HD_K2: float = Field(..., ge=0.0, le=20.0, description="Số lần tham gia hoạt động K2")
-    Diem_Ren_Luyen_K2: float = Field(..., ge=0.0, le=100.0, description="Điểm rèn luyện K2")
+    gpa2: float = Field(..., ge=GPA_MIN, le=GPA_MAX, allow_inf_nan=False, description="GPA kỳ 2 (0.0 - 4.0)")
+    Tin_Chi_K2: float = Field(
+        ..., ge=CREDITS_MIN, le=CREDITS_MAX, allow_inf_nan=False, description="Số tín chỉ tích lũy K2"
+    )
+    So_Gio_Tu_Hoc_K2: float = Field(
+        ..., ge=STUDY_HOURS_MIN, le=STUDY_HOURS_MAX, allow_inf_nan=False, description="Số giờ tự học/tuần K2"
+    )
+    So_Lan_Tham_Gia_HD_K2: float = Field(
+        ..., ge=ACTIVITIES_MIN, le=ACTIVITIES_MAX, allow_inf_nan=False, description="Số lần tham gia hoạt động K2"
+    )
+    Diem_Ren_Luyen_K2: float = Field(
+        ..., ge=DRL_MIN, le=DRL_MAX, allow_inf_nan=False, description="Điểm rèn luyện K2"
+    )
 
-    Tin_Chi_K3: float = Field(16.0, ge=0.0, le=30.0, description="Số tín chỉ đăng ký kỳ 3")
-    Diem_Ren_Luyen_K3: Optional[float] = Field(None, ge=0.0, le=100.0, description="Điểm rèn luyện kỳ 3 dự kiến (tuỳ chọn)")
+    Tin_Chi_K3: float = Field(
+        DEFAULT_API_THIRD_SEMESTER_CREDITS,
+        ge=CREDITS_MIN,
+        le=CREDITS_MAX,
+        allow_inf_nan=False,
+        description="Số tín chỉ đăng ký kỳ 3",
+    )
+    Diem_Ren_Luyen_K3: Optional[float] = Field(
+        None,
+        ge=DRL_MIN,
+        le=DRL_MAX,
+        allow_inf_nan=False,
+        description="Điểm rèn luyện kỳ 3 dự kiến (tuỳ chọn)",
+    )
     selected_model: Literal[
         "Linear Regression (Scratch GD)",
         "Linear Regression (sklearn)",
         "Ridge Regression",
         "Random Forest",
     ] = Field(
-        "Linear Regression (Scratch GD)",
-        description="Mô hình hồi quy được lựa chọn"
+        MODEL_SCRATCH_GD,
+        description="Mô hình hồi quy được lựa chọn",
     )
+
+    @field_validator(
+        "gpa1",
+        "Tin_Chi_K1",
+        "So_Gio_Tu_Hoc_K1",
+        "So_Lan_Tham_Gia_HD_K1",
+        "Diem_Ren_Luyen_K1",
+        "gpa2",
+        "Tin_Chi_K2",
+        "So_Gio_Tu_Hoc_K2",
+        "So_Lan_Tham_Gia_HD_K2",
+        "Diem_Ren_Luyen_K2",
+        "Tin_Chi_K3",
+        "Diem_Ren_Luyen_K3",
+    )
+    @classmethod
+    def check_finite(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("Giá trị số phải hữu hạn (không nhận NaN hoặc Infinity).")
+        return value
 
 
 @app.get("/api/health")
-def health_check(manager: MLModelManager = Depends(get_engine)):
+def health_check(manager: MLModelManager = Depends(get_engine)) -> dict[str, Any]:
     return {"status": "ok", "models_loaded": manager.is_trained}
 
 
 @app.post("/api/predict")
-def predict_student(payload: StudentInput, manager: MLModelManager = Depends(get_engine)):
+def predict_student(
+    payload: StudentInput,
+    manager: MLModelManager = Depends(get_engine),
+) -> dict[str, Any]:
     try:
         data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
-        result = manager.predict_student(data, selected_model=payload.selected_model)
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return manager.predict_student(data, selected_model=payload.selected_model)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        logger.exception("Model manager not ready during prediction")
+        raise HTTPException(status_code=503, detail="Mô hình chưa sẵn sàng.") from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during student prediction")
+        raise HTTPException(status_code=500, detail="Lỗi nội bộ khi dự đoán kết quả.") from exc
 
 
 @app.get("/api/equation")
-def get_equation(manager: MLModelManager = Depends(get_engine)):
+def get_equation(manager: MLModelManager = Depends(get_engine)) -> dict[str, Any]:
     """Lấy phương trình hồi quy và trọng số các đặc trưng."""
     try:
         return manager.get_regression_equation()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except RuntimeError as exc:
+        logger.exception("Model manager not ready when fetching equation")
+        raise HTTPException(status_code=503, detail="Mô hình chưa sẵn sàng.") from exc
+    except Exception as exc:
+        logger.exception("Unexpected error fetching regression equation")
+        raise HTTPException(status_code=500, detail="Không thể truy xuất phương trình hồi quy.") from exc
 
 
 def _training_table(report: str, section: int) -> list[dict[str, str]]:
@@ -88,7 +196,7 @@ def _training_table(report: str, section: int) -> list[dict[str, str]]:
     return [dict(zip(header, row, strict=True)) for row in rows]
 
 
-def _read_model_summaries(report):
+def _read_model_summaries(report: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     regression_types = {
         "Self-Implemented LR (GD)": "Tự cài đặt",
         "Linear Regression": "Thư viện OLS",
@@ -132,7 +240,7 @@ def _read_model_summaries(report):
 
 
 @app.get("/api/models-summary")
-def get_models_summary():
+def get_models_summary() -> dict[str, Any]:
     """Lấy kết quả thực nghiệm đã lưu từ báo cáo huấn luyện."""
     try:
         report = TRAINING_REPORT_PATH.read_text(encoding="utf-8")
@@ -154,9 +262,18 @@ def get_test_samples(
     page: int = Query(1, ge=1),
     page_size: int = Query(15, ge=5, le=100),
     filter_result: Optional[str] = Query(None, description="Lọc: ĐÚNG, LỆCH hoặc all"),
-    search: Optional[str] = Query(None, description="Tìm theo ID")
-):
+    search: Optional[str] = Query(None, description="Tìm theo ID"),
+) -> dict[str, Any]:
     """Lấy danh sách dữ liệu kiểm chứng."""
+    normalized_filter: Optional[str] = None
+    if filter_result is not None:
+        normalized_filter = filter_result.strip().lower()
+        if normalized_filter not in ALLOWED_TEST_SAMPLE_FILTERS:
+            raise HTTPException(
+                status_code=422,
+                detail="filter_result phải là 'ĐÚNG', 'LỆCH' hoặc 'all'.",
+            )
+
     if not COMPARE_CSV.exists():
         raise HTTPException(status_code=404, detail="File bảng so sánh không tồn tại.")
 
@@ -168,8 +285,8 @@ def get_test_samples(
 
     filtered_df = df.copy()
 
-    if filter_result and filter_result.upper() in ["ĐÚNG", "LỆCH"]:
-        filtered_df = filtered_df[filtered_df["Ket_Qua_Hoc_Luc"] == filter_result.upper()]
+    if normalized_filter in {"đúng", "lệch"}:
+        filtered_df = filtered_df[filtered_df["Ket_Qua_Hoc_Luc"] == normalized_filter.upper()]
 
     if search:
         search_str = str(search).strip()
@@ -202,7 +319,9 @@ def get_test_samples(
 
 
 @app.get("/api/student-detail/{stud_id}")
-def get_student_detail(stud_id: int):
+def get_student_detail(
+    stud_id: int = Path(..., ge=1, description="Mã sinh viên (>= 1)"),
+) -> dict[str, Any]:
     """Lấy dữ liệu gốc chi tiết của sinh viên từ dataset để nạp vào Form kiểm thử."""
     if not DATASET_CSV.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy dataset.")
@@ -215,28 +334,27 @@ def get_student_detail(stud_id: int):
     return {"stud_id": int(row["stud_id"]), **values, "actual_gpa3": float(row["gpa3"])}
 
 
-
 @app.get("/download/report")
-def download_report():
+def download_report() -> FileResponse:
     """Tải file Báo cáo Word."""
     if not REPORT_DOCX.exists():
         raise HTTPException(status_code=404, detail="File báo cáo DOCX chưa được tạo.")
     return FileResponse(
         path=REPORT_DOCX,
         filename="BaoCao_DoAn_HocMay_NhomLocLoi.docx",
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     )
 
 
 @app.get("/download/compare-csv")
-def download_compare_csv():
+def download_compare_csv() -> FileResponse:
     """Tải file CSV kết quả so sánh kiểm thử."""
     if not COMPARE_CSV.exists():
         raise HTTPException(status_code=404, detail="File CSV chưa được tạo.")
     return FileResponse(
         path=COMPARE_CSV,
         filename="bang_so_sanh_du_doan.csv",
-        media_type="text/csv"
+        media_type="text/csv",
     )
 
 
